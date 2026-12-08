@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# Secrets
+.env
+
+# Daily exports and archive: not for git
+data/incoming/*
+!data/incoming/.gitkeep
+data/archive/*
+!data/archive/.gitkeep
+data/rejected/*
+!data/rejected/.gitkeep
+
+# Logs
+logs/*
+!logs/.gitkeep
+
+# OS and editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Temporary files
+*.log

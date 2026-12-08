@@ -1,0 +1,20 @@
+[project]
+name = "sales-data-etl"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "pandas>=3.1.1",
+    "psycopg2-binary>=2.9.13",
+    "python-dotenv>=1.2.4",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]
+
+[tool.pytest.ini_options]
+# Корень проекта в sys.path: tests/ импортируют validation.py и database.py.
+pythonpath = ["."]
+testpaths = ["tests"]

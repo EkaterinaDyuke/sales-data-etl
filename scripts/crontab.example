@@ -1,0 +1,17 @@
+# Пример расписания для cron на Ubuntu.
+# Скопируй строки в `crontab -e` и поправь путь к проекту.
+#
+# Часовой пояс: cron использует время сервера.
+# Проверь `timedatectl`; для Москвы:
+#   sudo timedatectl set-timezone Europe/Moscow
+#
+# `%` внутри crontab нужно экранировать: `\%`.
+
+# Генерация: каждый день кроме воскресенья, 08:00.
+# 1-6 – понедельник–суббота; воскресенье (0 или 7) исключено.
+0 8 * * 1-6 cd /home/etl/sales-data-etl && .venv/bin/python generate_sales.py >> logs/cron.log 2>&1
+
+# Загрузка: каждый день, 08:30.
+# В воскресенье файлов нет – run.py завершится без ошибки.
+# --sale-date проверяет, что дата в doc_id совпадает с датой запуска.
+30 8 * * * cd /home/etl/sales-data-etl && .venv/bin/python run.py --sale-date "$(date +\%F)" >> logs/cron.log 2>&1
