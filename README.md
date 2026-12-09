@@ -1,4 +1,4 @@
-# Sales Data ETL
+# Автоматизация загрузки кассовых выгрузок в PostgreSQL
 
 Проект: эмулятор ежедневных кассовых выгрузок торговой сети, загрузка
 csv в PostgreSQL и запуск по расписанию.
@@ -349,7 +349,20 @@ tail -f logs/cron.log
 
 ### 6. Скриншоты для сдачи
 
-Скриншоты лежат в `img/`:
+Скриншоты лежат в `img/`. Нажми на картинку, чтобы открыть полный размер.
+
+<table>
+  <tr>
+    <td align="center"><a href="img/01-crontab.png"><img src="img/01-crontab.png" width="280" alt="Расписание cron"></a><br><sub>Расписание cron</sub></td>
+    <td align="center"><a href="img/02-tables.png"><img src="img/02-tables.png" width="280" alt="Таблицы базы"></a><br><sub>Таблицы в PostgreSQL</sub></td>
+    <td align="center"><a href="img/03-counts.png"><img src="img/03-counts.png" width="280" alt="Ручной тест 2×2"></a><br><sub>Ручной тест 2×2</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><a href="img/04-cron-result.png"><img src="img/04-cron-result.png" width="280" alt="Проверка следующего дня"></a><br><sub>Проверка следующего дня</sub></td>
+    <td align="center"><a href="img/05-dbeaver-check.png"><img src="img/05-dbeaver-check.png" width="280" alt="DBeaver: подключение"></a><br><sub>DBeaver: подключение</sub></td>
+    <td align="center"><a href="img/06-tables-check.png"><img src="img/06-tables-check.png" width="280" alt="DBeaver: таблицы и запросы"></a><br><sub>DBeaver: таблицы и запросы</sub></td>
+  </tr>
+</table>
 
 - [Расписание cron](img/01-crontab.png) – вывод `crontab -l` и статус службы;
 - [Таблицы базы](img/02-tables.png) – `sales`, `etl` и view;
