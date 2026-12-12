@@ -2,12 +2,16 @@
 
 run.py не занимается проверками csv и не пишет SQL. Он собирает сценарий:
 найти файлы → вызвать проверку → вызвать запись в базу → убрать файл
-в архив или rejected.
+в архив, rejected или pending.
+
+pending – это очередь повторной загрузки. Если база временно недоступна
+или файл занят, он не теряется и не блокирует новый день: лежит
+в data/pending/ГГГГ-ММ-ДД/ до следующего запуска.
 
 КТО ЧТО ДЕЛАЕТ
 - validation.py – читает csv и проверяет данные;
 - database.py   – подключается к PostgreSQL и пишет данные;
-- run.py        – настройки, CLI, обход файлов, архив/rejected.
+- run.py        – настройки, CLI, обход файлов, архив/rejected/pending.
 
 Порядок чтения:
 1. main()
@@ -55,7 +59,12 @@ from psycopg2.extensions import connection as PGConnection
 from database import acquire_lock, connect, load_file, release_lock
 
 # Проверка csv и регулярка имени файла.
-from validation import FILE_NAME_RE, ValidationError, read_and_validate
+from validation import (
+    FILE_NAME_RE,
+    FileAccessError,
+    ValidationError,
+    read_and_validate,
+)
 
 # Корень проекта – папка, где лежит run.py.
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -73,6 +82,7 @@ class Settings:
     db_user: str
     db_password: str
     incoming_dir: Path
+    pending_dir: Path
     archive_dir: Path
     rejected_dir: Path
     log_dir: Path
@@ -115,6 +125,7 @@ def load_settings() -> Settings:
         db_user=os.getenv("DB_USER", "sales_etl"),
         db_password=_require("DB_PASSWORD"),
         incoming_dir=_env_path("DATA_INCOMING_DIR", "data/incoming"),
+        pending_dir=_env_path("DATA_PENDING_DIR", "data/pending"),
         archive_dir=_env_path("DATA_ARCHIVE_DIR", "data/archive"),
         rejected_dir=_env_path("DATA_REJECTED_DIR", "data/rejected"),
         log_dir=_env_path("LOG_DIR", "logs"),
@@ -205,11 +216,24 @@ def reject_file(path: Path, rejected_dir: Path) -> Path:
     return move_to_day_dir(path, rejected_dir, date.today())
 
 
-def run_dry_run(files: list[Path], expected_date: date | None) -> int:
+def defer_file(path: Path, pending_dir: Path, day: date) -> Path:
+    """Откладывает файл в pending/дата для повторной попытки.
+
+    Так файл не блокирует генерацию следующего дня: генератор смотрит
+    только в incoming. Загрузчик умеет читать и incoming, и pending.
+    """
+    return move_to_day_dir(path, pending_dir, day)
+
+
+def run_dry_run(
+    files: list[Path],
+    pending_dir: Path,
+    expected_date: date | None,
+) -> int:
     """Проверяет формат файлов без базы и без перемещения.
 
-    Это не репетиция загрузки: дубли файлов и чеков в базе
-    здесь не проверяются.
+    Для pending-файлов дату не сверяем: они могли быть созданы вчера
+    и ждут повторной попытки. Для incoming проверяем дату, если она задана.
     """
     logger.info("[dry-run] Проверка формата; дубли в базе не проверяются.")
 
@@ -217,9 +241,14 @@ def run_dry_run(files: list[Path], expected_date: date | None) -> int:
     files_rejected = 0
 
     for path in files:
+        # pending-файлы обрабатываются по дате внутри doc_id,
+        # а не по дате сегодняшнего запуска.
+        is_pending = path.is_relative_to(pending_dir)
+        expected = None if is_pending else expected_date
+
         try:
-            parsed = read_and_validate(path, expected_date)
-        except ValidationError as exc:
+            parsed = read_and_validate(path, expected)
+        except (ValidationError, FileAccessError) as exc:
             logger.error("Файл %s не прошел проверку: %s", path.name, exc)
             files_rejected += 1
             continue
@@ -246,6 +275,7 @@ def run_dry_run(files: list[Path], expected_date: date | None) -> int:
 def run_load(
     conn: PGConnection,
     files: list[Path],
+    pending_dir: Path,
     archive_dir: Path,
     rejected_dir: Path,
     expected_date: date | None,
@@ -254,14 +284,20 @@ def run_load(
     files_ok = 0
     files_rejected = 0
     files_failed = 0
+    files_deferred = 0
     rows_loaded = 0
     receipts_loaded = 0
     receipts_skipped = 0
 
     for path in files:
+        # pending-файлы уже ждут повтора: дату сверяем только для новых.
+        is_pending = path.is_relative_to(pending_dir)
+        expected = None if is_pending else expected_date
+
         try:
-            # 1. Проверка csv. Если ошибка – ValidationError.
-            parsed = read_and_validate(path, expected_date)
+            # 1. Проверка csv. Ошибка данных – ValidationError,
+            #    временная ошибка доступа – FileAccessError.
+            parsed = read_and_validate(path, expected)
 
             # 2. Хеш: по нему отличаем новый файл от повторного.
             file_hash = file_sha256(path)
@@ -286,16 +322,70 @@ def run_load(
                 files_failed += 1
             continue
 
-        except OSError as exc:
-            # Файл не читается: оставляем в incoming, повторим позже.
+        except FileAccessError as exc:
+            # Файл временно недоступен: не rejected, а повтор позже.
             logger.error("Файл %s не читается: %s", path.name, exc)
-            files_failed += 1
+
+            if is_pending:
+                # Уже лежит в pending, оставляем до следующего запуска.
+                files_deferred += 1
+                continue
+
+            try:
+                target = defer_file(path, pending_dir, date.today())
+                logger.warning("Файл отложен в pending: %s", target)
+                files_deferred += 1
+            except OSError as move_exc:
+                logger.error(
+                    "Не удалось отложить %s в pending: %s",
+                    path.name,
+                    move_exc,
+                )
+                files_failed += 1
+            continue
+
+        except OSError as exc:
+            # Файл стал недоступен уже после проверки, например при чтении хеша.
+            # Это тоже временная ошибка, а не ошибка данных.
+            logger.error("Файл %s стал недоступен: %s", path.name, exc)
+
+            if is_pending:
+                files_deferred += 1
+                continue
+
+            try:
+                target = defer_file(path, pending_dir, date.today())
+                logger.warning("Файл отложен в pending: %s", target)
+                files_deferred += 1
+            except OSError as move_exc:
+                logger.error(
+                    "Не удалось отложить %s в pending: %s",
+                    path.name,
+                    move_exc,
+                )
+                files_failed += 1
             continue
 
         except psycopg2.Error as exc:
             # База недоступна или SQL упал: транзакция откатилась.
             logger.error("Ошибка БД при загрузке %s: %s", path.name, exc)
-            files_failed += 1
+
+            if is_pending:
+                # Уже в pending: повторим в следующий запуск.
+                files_deferred += 1
+                continue
+
+            try:
+                target = defer_file(path, pending_dir, parsed.sale_date)
+                logger.warning("Файл отложен в pending: %s", target)
+                files_deferred += 1
+            except OSError as move_exc:
+                logger.error(
+                    "Не удалось отложить %s в pending: %s",
+                    path.name,
+                    move_exc,
+                )
+                files_failed += 1
             continue
 
         files_ok += 1
@@ -332,13 +422,14 @@ def run_load(
             logger.error("Не удалось переместить %s в архив: %s", path.name, exc)
             files_failed += 1
 
-    errors = files_rejected + files_failed
+    errors = files_rejected + files_failed + files_deferred
     logger.info(
-        "Готово: кандидатов %d, обработано %d, отклонено %d, ошибок %d, "
-        "строк загружено %d, чеков загружено %d, чеков пропущено %d",
+        "Готово: кандидатов %d, обработано %d, отклонено %d, отложено %d, "
+        "ошибок %d, строк загружено %d, чеков загружено %d, чеков пропущено %d",
         len(files),
         files_ok,
         files_rejected,
+        files_deferred,
         files_failed,
         rows_loaded,
         receipts_loaded,
@@ -354,6 +445,8 @@ def main() -> int:
     setup_logging(settings.log_dir)
 
     incoming_dir = settings.incoming_dir
+    pending_dir = settings.pending_dir
+
     if not incoming_dir.is_dir():
         logger.error("Папка не найдена: %s", incoming_dir)
         return 1
@@ -369,13 +462,22 @@ def main() -> int:
         else:
             logger.warning("Пропускаю лишний файл: %s", path.name)
 
+    # pending – файлы, которые не загрузились из-за временной ошибки.
+    # Они лежат по датам и ждут повторной попытки.
+    if pending_dir.is_dir():
+        for path in sorted(pending_dir.rglob("*.csv")):
+            if FILE_NAME_RE.match(path.name):
+                candidates.append(path)
+            else:
+                logger.warning("Пропускаю лишний файл в pending: %s", path.name)
+
     if not candidates:
-        logger.info("Нет файлов для загрузки в %s", incoming_dir)
+        logger.info("Нет файлов для загрузки в %s и %s", incoming_dir, pending_dir)
         return 0
 
     # dry-run не подключается к базе.
     if args.dry_run:
-        return run_dry_run(candidates, args.sale_date)
+        return run_dry_run(candidates, pending_dir, args.sale_date)
 
     try:
         conn = connect(settings)
@@ -392,6 +494,7 @@ def main() -> int:
             return run_load(
                 conn,
                 candidates,
+                settings.pending_dir,
                 settings.archive_dir,
                 settings.rejected_dir,
                 args.sale_date,

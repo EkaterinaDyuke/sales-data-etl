@@ -12,6 +12,8 @@ venv/
 # Daily exports and archive: not for git
 data/incoming/*
 !data/incoming/.gitkeep
+data/pending/*
+!data/pending/.gitkeep
 data/archive/*
 !data/archive/.gitkeep
 data/rejected/*

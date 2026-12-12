@@ -46,6 +46,7 @@ date
 
 ```bash
 ls -la data/incoming
+ls -la data/pending
 ls -la data/archive
 ls -la "data/archive/$(date +%F)"
 ```
@@ -53,8 +54,14 @@ ls -la "data/archive/$(date +%F)"
 Ожидаемо:
 
 - `incoming` пуст, кроме `.gitkeep`;
+- `pending` пуст, если не было временных сбоев;
+- если в `pending` есть файлы – они ждут повторной загрузки;
 - в `archive` есть папки по датам;
 - в папке за сегодня – csv, созданные утром.
+
+`--sale-date` проверяет только `incoming`. Файлы из `pending`
+обрабатываются по дате внутри `doc_id`, поэтому вчерашняя выгрузка
+может загрузиться сегодня.
 
 ### Проверить логи
 

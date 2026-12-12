@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from validation import ValidationError, read_and_validate
+from validation import FileAccessError, ValidationError, read_and_validate
 
 HEADER = ["doc_id", "item", "category", "amount", "price", "discount"]
 
@@ -132,4 +132,19 @@ def test_empty_file(tmp_path: Path) -> None:
     write_csv(path, [])
 
     with pytest.raises(ValidationError, match="нет строк"):
+        read_and_validate(path)
+
+
+def test_file_access_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "1_1.csv"
+    write_csv(path, [row_for()])
+
+    def deny_open(self, *args, **kwargs):
+        raise PermissionError("доступ запрещен")
+
+    # Имитируем занятый или недоступный файл: это временная ошибка,
+    # а не ошибка данных, поэтому должен быть FileAccessError.
+    monkeypatch.setattr(Path, "open", deny_open)
+
+    with pytest.raises(FileAccessError, match="не читается"):
         read_and_validate(path)

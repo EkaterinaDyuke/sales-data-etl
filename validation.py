@@ -54,6 +54,15 @@ class ValidationError(ValueError):
     """
 
 
+class FileAccessError(OSError):
+    """Временная ошибка доступа к файлу.
+
+    Это не ошибка содержимого: файл может быть занят другой программой,
+    лежать на недоступном диске или не открываться из-за прав.
+    Такой файл не отправляем в rejected, а откладываем и пробуем позже.
+    """
+
+
 @dataclass(frozen=True)
 class SaleRow:
     """Одна проверенная позиция чека."""
@@ -205,7 +214,9 @@ def read_and_validate(path: Path, expected_sale_date: date | None = None) -> Par
     except csv.Error as exc:
         raise ValidationError(f"{path.name}: ошибка csv ({exc})") from exc
     except OSError as exc:
-        raise ValidationError(f"{path.name}: не читается ({exc})") from exc
+        # Не путаем «файл битый» и «файл сейчас недоступен».
+        # Второе лечится повтором, а не rejected.
+        raise FileAccessError(f"{path.name}: не читается ({exc})") from exc
 
     rows: list[SaleRow] = []
     line_by_doc: dict[str, int] = {}

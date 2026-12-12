@@ -8,12 +8,12 @@
 | `generate_sales.py` | создать csv | каталог, случайные чеки, атомарная запись `.tmp` → `.csv` |
 | `validation.py` | проверить csv | шапка, числа, дата, скидки, порядок чеков |
 | `database.py` | записать в PostgreSQL | соединение, транзакция, журнал, чеки, позиции |
-| `run.py` | собрать сценарий | настройки, CLI, обход файлов, архив/rejected |
+| `run.py` | собрать сценарий | настройки, CLI, обход файлов, архив/rejected/pending |
 
 ## Схема
 
 ```text
-data/incoming/*.csv
+data/incoming/*.csv  +  data/pending/ГГГГ-ММ-ДД/*.csv
         │
         ▼
 run.py: main()
@@ -31,8 +31,9 @@ database.load_file()             одна транзакция
         ├── INSERT receipts
         └── INSERT receipt_items
         │
-        ├── OK   → run.py: archive_file()  → data/archive/ГГГГ-ММ-ДД/
-        └── FAIL → run.py: reject_file()   → data/rejected/ГГГГ-ММ-ДД/
+        ├── OK              → run.py: archive_file() → data/archive/ГГГГ-ММ-ДД/
+        ├── ошибка данных   → run.py: reject_file()  → data/rejected/ГГГГ-ММ-ДД/
+        └── ошибка БД/чтен. → run.py: defer_file()   → data/pending/ГГГГ-ММ-ДД/
 ```
 
 ## Порядок чтения
@@ -100,7 +101,7 @@ database.load_file()             одна транзакция
 - `load_settings()` – читает `.env`;
 - `parse_args()` – `--dry-run`, `--sale-date`;
 - `run_dry_run()` – проверка формата без базы;
-- `run_load()` – боевая загрузка, счетчики, архив/rejected;
+- `run_load()` – боевая загрузка, счетчики, архив/rejected/pending;
 - `main()` – точка входа.
 
 `run_load()` считает отдельно:
@@ -108,6 +109,7 @@ database.load_file()             одна транзакция
 - кандидатов;
 - обработанные файлы;
 - отклоненные;
+- отложенные в pending;
 - ошибки;
 - строки и чеки;
 - пропущенные чеки.
@@ -117,11 +119,16 @@ database.load_file()             одна транзакция
 ## Почему файлы уходят в разные папки
 
 - `data/incoming` – новые файлы;
+- `data/pending` – файлы, которые ждут повторной загрузки;
 - `data/archive` – успешно загруженные;
 - `data/rejected` – файлы, не прошедшие проверку.
 
 Битый файл в `rejected` не блокирует следующие запуски и не теряется:
 его можно открыть, понять ошибку и перегенерировать.
+
+Файл в `pending` не считается битым: он либо не доехал до базы,
+либо был занят другой программой. Для pending дата `--sale-date`
+не проверяется: берется дата из `doc_id`.
 
 ## Почему перегенерированный файл не обновляет данные
 

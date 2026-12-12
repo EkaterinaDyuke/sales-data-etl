@@ -7,6 +7,10 @@
 Куда пишет:
     data/incoming/{shop}_{cash}.csv
 
+Перед новой генерацией старые csv из incoming переносятся
+в data/pending/ГГГГ-ММ-ДД/: они не должны занимать те же имена
+и блокировать новый день.
+
 Что внутри строки:
     doc_id,item,category,amount,price,discount
 
@@ -34,8 +38,11 @@ import os
 # random создает повторяемые случайные данные.
 import random
 
-# date хранит дату выгрузки.
-from datetime import date
+# shutil переносит старые файлы в pending.
+import shutil
+
+# date и datetime нужны для даты выгрузки и времени файла.
+from datetime import date, datetime
 
 # Path удобно работает с путями на Windows и Linux.
 from pathlib import Path
@@ -213,6 +220,53 @@ def resolve_output_dir(raw: Path | None) -> Path:
     return raw if raw.is_absolute() else PROJECT_ROOT / raw
 
 
+def resolve_pending_dir() -> Path:
+    """Возвращает папку pending для файлов, которые ждут повтора.
+
+    pending – это очередь: старые файлы не должны блокировать генерацию
+    новой даты, поэтому перед генерацией они уезжают сюда.
+    """
+    raw = Path(os.getenv("DATA_PENDING_DIR", "data/pending"))
+    return raw if raw.is_absolute() else PROJECT_ROOT / raw
+
+
+def move_stale_files(output_dir: Path, pending_dir: Path, current_date: date) -> int:
+    """Переносит csv прошлых дней из incoming в pending.
+
+    Зачем: если вчерашняя загрузка упала, файл остался в incoming.
+    Без переноса генератор увидит те же имена и пропустит новую дату.
+    По дате изменения файла понимаем, что он не за сегодня.
+    """
+    moved = 0
+
+    for path in sorted(output_dir.glob("*.csv")):
+        try:
+            file_date = datetime.fromtimestamp(path.stat().st_mtime).date()
+        except OSError as exc:
+            logger.warning("Не удалось прочитать дату файла %s: %s", path.name, exc)
+            continue
+
+        # Файлы за сегодня не трогаем: это повторный запуск,
+        # генератор и так их пропустит без --force.
+        if file_date >= current_date:
+            continue
+
+        target_dir = pending_dir / file_date.isoformat()
+        target_dir.mkdir(parents=True, exist_ok=True)
+        target = target_dir / path.name
+
+        # Одинаковое имя уже есть – добавляем время, чтобы не перезаписать.
+        if target.exists():
+            stamp = datetime.now().strftime("%H%M%S_%f")
+            target = target_dir / f"{path.stem}_{stamp}{path.suffix}"
+
+        shutil.move(str(path), str(target))
+        moved += 1
+        logger.warning("Старый файл %s перенесен в pending: %s", path.name, target)
+
+    return moved
+
+
 def write_cash_file(
     path: Path,
     shop: int,
@@ -302,6 +356,14 @@ def main() -> int:
         return 0
 
     output_dir.mkdir(parents=True, exist_ok=True)
+
+    # Перед новой генерацией убираем вчерашние файлы из incoming.
+    # Иначе они займут те же имена, и новый день не сгенерируется.
+    pending_dir = resolve_pending_dir()
+    pending_dir.mkdir(parents=True, exist_ok=True)
+    moved = move_stale_files(output_dir, pending_dir, args.date)
+    if moved:
+        logger.warning("В pending перенесено старых файлов: %d", moved)
 
     # Один seed – одни и те же данные при повторном запуске.
     # Это нужно для тестов и для повторяемых примеров.
